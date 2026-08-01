@@ -1,0 +1,277 @@
+# Roadmap — Full-Duplex Real-Time Voice Agent
+
+Living plan. Updated as phases land.
+
+**Goal.** Build a voice agent that listens and speaks *at the same time*: streaming
+speech-to-text, streaming LLM reasoning, streaming text-to-speech, with **barge-in**
+(the user starts talking, generation and audio stop mid-sentence), conversation
+state that survives the interruption, and **sub-second** time-to-first-audio.
+Instrument every stage against one clock and display per-turn latency live.
+
+That is the engineering deliverable. It is also, stated that way, a demo — and
+demos of this exact system are everywhere. The research content is in what the
+demos do not measure:
+
+> **Every technique that buys latency also increases the amount of speech the
+> agent believes it delivered but did not. Does that cost appear anywhere in the
+> numbers people report — and what is the actual exchange rate?**
+
+Cutting time-to-first-audio means committing earlier and more often: endpointing
+before the user is really finished, starting the LLM on an ASR hypothesis that may
+still change, and pushing TTS audio out a clause at a time instead of a sentence at
+a time. Each of those is a bet. Each bet that loses gets thrown away on barge-in.
+And the discarded work is not free, because the *conversation history* is written
+from what the model generated, while the *user's* history is written from what
+their ears received. Those two diverge exactly at an interruption, and from then
+on the agent is grounded on a sentence nobody heard.
+
+This project measures both axes on the same runs, against ground truth, and reports
+the frontier rather than a single number.
+
+## Decisions locked in
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Concurrency | `asyncio`, one event loop; every model call in a thread executor | Full-duplex *is* a concurrency problem. Cancellation has to be a first-class primitive, and `asyncio.CancelledError` already is one |
+| Interlocutor | **Scripted simulated user** on a real-time audio bus, not a live microphone | This host has no PCM device (`/dev/snd` is empty) — but that is the lesser reason. See "Why not a live microphone" |
+| Clock | `RealClock` for every reported number; `VirtualClock` for tests, and it may never produce a reported number | A virtual clock measures algorithmic latency. Only a real one measures deliverable latency |
+| Accounting | One `EventLog`, monotonic ns, single writer per event type | No component may report its own latency. Same reasoning as the sibling projects' `CallLedger` |
+| Backends | Mock-first (deterministic, calibrated latency profiles) with real backends behind the identical interface | Tests and CI must run with no GPU, no network, and no audio device. Calibration comes from Phase 0f |
+| Real STT | `faster-whisper` `base.en`, chunked streaming w/ partial hypotheses | Small enough to hold a real-time factor well under 1 on one A40, and it emits stable partials |
+| Real LLM | `Qwen2.5-1.5B-Instruct`, already in the local HF cache | Time-to-first-token dominates here, not quality. 0.5B and 7B are the ablation rungs |
+| Real TTS | Piper (ONNX, CPU), synthesised per clause | Streams from the first clause, runs on CPU so it does not contend with STT/LLM for the GPU |
+| Audio format | 16 kHz mono int16, 20 ms frames (320 samples) | The frame is the unit of every latency measurement in the system, and 20 ms is the standard VAD frame |
+| Compute | Slurm `gpu` partition, `nedc_012` (4× A40 48GB) | Same cluster as the sibling projects |
+
+## The four contracts
+
+A latency result is only as honest as its clock, and an interruption result is only
+as honest as its ground truth. All four are enforced in code.
+
+### 1. The spoken-prefix contract — history records what was *heard*, not what was generated
+
+When a turn is interrupted, the assistant message written to conversation state is
+the transcript prefix corresponding to **audio frames the sink actually emitted**,
+truncated at the frame boundary where playback was flushed — never the full
+generated text, and never nothing.
+
+This requires the playback sink to report its flush point back up through TTS to the
+token stream, so every synthesised frame carries the character span that produced it.
+Most architectures do not plumb that, which is why the default failure is to write
+the full generation. The `duplex-fast-naive-state` arm exists to measure exactly what
+that default costs.
+
+### 2. The single-clock contract — no component reports its own latency
+
+Every stage emits typed events (`user_speech_onset`, `endpoint_decided`,
+`asr_final`, `llm_first_token`, `tts_first_frame`, `sink_first_frame`,
+`cancel_issued`, `sink_last_frame`, …) into one `EventLog` stamped from one
+monotonic clock. All metrics are *derived* from that log after the run. No stage
+computes a duration about itself, and no stage can quietly exclude its own queueing
+delay — which is the usual way published first-token numbers are wrong.
+
+### 3. The real-time contract — a late frame is recorded late, never caught up
+
+The audio bus runs at wall-clock pace. If the loop is stalled and a 20 ms frame is
+delivered 35 ms after its deadline, the log records 35 ms; the bus does not "catch
+up" by dispatching a burst. Under-runs at the sink are counted as a first-class
+metric, because a pipeline that hits its latency target while producing choppy audio
+has not hit anything.
+
+### 4. The ground-truth contract — the script knows when the user started talking
+
+Because the interlocutor is scripted, the exact sample at which barge-in speech
+begins is known. Detection latency, false-trigger rate and missed-barge-in rate are
+therefore *exact*, not estimated. This is measurement that a live-microphone setup
+cannot produce at all, and it is the reason the simulator is the primary instrument
+rather than a fallback.
+
+## Why not a live microphone
+
+Beyond this host having no audio device:
+
+- **Ground truth.** Barge-in latency is `first agent frame silenced − true onset of
+  user speech`. With a human, the second term is unknowable to within a few hundred
+  milliseconds — which is the same order as the quantity being measured.
+- **Reproducibility.** A regression in stop latency has to be attributable to the
+  change, not to the human having barged in 80 ms later that time.
+- **Adversarial timing is unreachable otherwise.** The interesting barge-ins are the
+  ones that land exactly on a TTS chunk boundary, exactly between the endpointer's
+  two confirmation frames, or 40 ms before the first audio frame of a reply. No
+  human can be asked to do that on cue; the script does it every run.
+
+The honest cost is stated in "Known limitations": no acoustic echo, so acoustic echo
+cancellation is out of scope, and real-microphone barge-in is strictly harder than
+what is measured here.
+
+## The environment: a scripted interlocutor on a real-time bus
+
+A dialogue script is a list of user utterances with **timing directives** attached,
+played out through the same 20 ms frame bus the real microphone path would use:
+
+```yaml
+- say: "what's the weather in philadelphia tomorrow"
+  then: wait_for_reply
+- barge_in:
+    at: {after_agent_audio_ms: 900}     # 900 ms into the agent's reply
+    say: "no, the day after"
+- say: "mhm"                            # backchannel — must NOT interrupt
+  at: {after_agent_audio_ms: 400}
+- probe: "what was the second one you mentioned"   # grounding probe
+```
+
+Utterance audio comes from pre-rendered fixtures so the STT input is byte-identical
+across arms and runs. The script carries, per utterance, the ground-truth sample
+index of speech onset and offset, the reference transcript, and — for `probe` turns —
+an exact grader.
+
+### Grounding probes: the headline correctness measurement
+
+A grounding probe is a user turn placed immediately after an interruption, phrased so
+that the *only* way to answer it is to have a correct belief about what was actually
+spoken. The agent is interrupted while listing options, having said "the first is X"
+aloud and generated "the second is Y" but never emitted it. The probe asks about the
+second one.
+
+- An agent whose history holds the **spoken prefix** has no Y in context. The correct
+  behaviour is to offer Y as new information (or ask for clarification) — it must not
+  presuppose Y was already said.
+- An agent whose history holds the **full generation** believes it already said Y and
+  refers back to it: *"as I mentioned, Y"*. The user never heard Y. That is the
+  failure, and it is graded by exact pattern match on back-reference, not by an LLM
+  judge.
+
+Probes are constructed so that both arms have identical latency and identical audio,
+and differ only in the contents of one string. That isolation is the whole point: it
+demonstrates a correctness failure that is *perfectly invisible* to every latency
+metric in the system.
+
+## The arms
+
+| Arm | Endpointing | LLM starts | TTS commits | Barge-in | State on interrupt |
+| --- | --- | --- | --- | --- | --- |
+| `half-duplex` | 700 ms silence | after final ASR | whole reply | **deaf while speaking** | n/a |
+| `duplex-conservative` | 700 ms silence | after final ASR | per sentence | VAD + 300 ms confirm | spoken prefix |
+| `duplex-fast` | 250 ms silence + semantic completeness | on stable partial | per clause | VAD + 120 ms confirm | spoken prefix |
+| `duplex-fast-naive-state` | *identical to `duplex-fast`* | *identical* | *identical* | *identical* | **full generated text** |
+| `oracle` | ground-truth offset from script | ground truth | per clause | ground-truth onset | spoken prefix |
+
+`half-duplex` is the floor and the thing most "voice agent" tutorials actually build.
+`duplex-fast-naive-state` differs from `duplex-fast` in one line of code and is the
+experiment's load-bearing ablation. `oracle` is excluded from headline numbers; it
+exists so that a flat result can be attributed — it separates "our endpointer is bad"
+from "this latency target is unreachable with these components", two failures that
+look identical in a single mean.
+
+## What gets measured
+
+Latency is the headline, but a latency number with no correctness number attached is
+the thing this project exists to argue against. Everything below is derived from the
+`EventLog` after the run.
+
+| Metric | Why it is here |
+| --- | --- |
+| **Time to first audio** — true user speech offset → first frame leaving the sink | **The headline.** The sub-second target. Measured from the user's mouth, not from the endpointer's decision, so aggressive endpointing cannot hide inside it |
+| Stage decomposition — endpoint / ASR-final / LLM-first-token / TTS-first-frame / sink | Where the budget actually goes. Reported as a stacked breakdown per turn |
+| **Barge-in stop latency** — true onset → last frame emitted | The second headline. What "interrupts gracefully" has to mean numerically |
+| **Grounding-probe pass rate** | **The second headline correctness number.** Exact-graded. The metric the frontier is plotted against |
+| State divergence — characters in history never acoustically emitted | The mechanism behind the probe failures, measured directly rather than inferred |
+| False barge-in rate | Backchannels ("mhm", "right") that wrongly stopped the agent. The cost of a fast VAD |
+| Missed barge-in rate | Real interruptions that did not stop the agent |
+| Talk-over duration | Simultaneous speech after a true onset. What the user experiences as rudeness |
+| Wasted tokens / wasted TTS frames | Generated-but-never-spoken. The compute price of speculation |
+| Speculation win rate | Turns where an early LLM start was still valid at ASR-final. The upside of the same bet |
+| Sink under-runs | Frames that missed their deadline. Guards against "fast but choppy" |
+| ASR instability harm | Turns answered from a partial that the final transcript contradicted |
+
+## Evaluation protocol
+
+Dialogue scripts are generated from seeds and split four ways with no overlap. Seed
+ranges are fixed in code so the split cannot drift.
+
+- **suite** — the reported set: scripted dialogues covering clean turns, mid-sentence
+  barge-ins, backchannels, and grounding probes.
+- **stress** — adversarial timing only: barge-in on chunk boundaries, during the
+  first audio frame, during the endpointer's confirmation window.
+- **calib** — used only to fit the mock backends' latency profiles to the Phase 0f
+  measurements. Never reported.
+- **dev** — prompt and format development. Never reported.
+
+Every arm sees byte-identical audio and identical timing. Each configuration is run
+under N=5 repetitions (the real clock makes runs non-identical) and reported as a
+median with a bootstrap CI over turns; tail latency is reported as p95, because a
+voice agent is judged by its worst turns.
+
+## Phases
+
+- [ ] **Phase 0 — Substrate.** Repo, this roadmap, and the measurement layer *before*
+      anything to measure: `Clock` (real + virtual), `EventLog`, the 20 ms frame
+      type, and the real-time audio bus with under-run accounting. *In progress.*
+- [ ] **Phase 0f — Falsification probe.** The measurement that can kill the target:
+      isolated time-to-first-output for real Whisper `base.en`, Qwen2.5-1.5B, and
+      Piper on `nedc_012`. If the serial sum of the three floors exceeds ~1 s, then
+      sub-second is unreachable with these components and the model choices change
+      *before* any pipeline is built around them. Also produces the calibration
+      constants for the mock backends.
+- [ ] **Phase 1 — Mock components + `half-duplex`.** Deterministic STT/LLM/TTS on
+      calibrated latency profiles, the turn state machine, and the floor arm running
+      end to end. First real time-to-first-audio number.
+- [ ] **Phase 2 — Full duplex.** Concurrent listen-while-speaking, VAD, cancellation
+      that propagates LLM → TTS → sink, and the spoken-prefix contract with the
+      sink's flush point plumbed back to a character offset.
+- [ ] **Phase 3 — Live timeline (`fdx play`).** Per-turn ASCII swimlanes rendered as
+      the session runs: user speech, ASR partials/finals, LLM tokens, TTS frames,
+      sink output, cancellation marks, and the latency breakdown under each turn.
+      This is the deliverable that makes interruption behaviour legible.
+- [ ] **Phase 4 — Real backends.** faster-whisper, Qwen2.5 with a cancellable
+      streaming generate, and Piper, each behind the Phase 1 interfaces with no
+      change to the orchestrator.
+- [ ] **Phase 5 — Policies.** The five arms, semantic endpointing, and backchannel
+      discrimination (the thing that makes a fast VAD usable).
+- [ ] **Phase 6 — Dialogue suite.** Script generator, rendered audio fixtures,
+      grounding probes, exact graders, and the adversarial `stress` split.
+- [ ] **Phase 7 — The experiment.** All arms × both splits × 5 repetitions, on the
+      real clock, mock and real backends.
+- [ ] **Phase 8 — Analysis + report.** The latency/grounding frontier, stage
+      decomposition, bootstrap CIs, tail latency, and findings derived from the
+      numbers. Markdown + self-contained HTML + JSON.
+
+## Known limitations
+
+*(Written from results, not hopes. Populated as phases land.)*
+
+- **No acoustic echo path.** The simulated bus delivers the user's audio to the STT
+  input clean, with no bleed from the agent's own output. A real microphone hears the
+  agent's speaker, so real barge-in detection additionally has to survive echo
+  cancellation failure. Every barge-in number here is therefore an upper bound on
+  real-world performance, not an estimate of it.
+- **Text-domain reasoning only.** No paralinguistics: prosody, emotion, overlap
+  hesitation and turn-taking cues are absent from the input, and the endpointer sees
+  only energy and text. Full-duplex speech-to-speech models use exactly those cues.
+- **Sub-second is defined here as first *audio*, not first *useful word*.** A reply
+  starting with "Sure!" hits the target trivially. Phase 8 reports time-to-first-
+  content-word alongside, so filler cannot buy the headline.
+
+## Layout
+
+```
+src/fdx/
+  clock.py        RealClock / VirtualClock — the single time source
+  events.py       EventLog, typed event records, JSONL persistence
+  audio/          frame.py (20ms PCM), bus.py (real-time transport + under-runs),
+                  sim_user.py (scripted speaker, ground truth), sink.py (playback + flush point)
+  stt/            base.py, mock.py, whisper.py
+  vad/            base.py, energy.py, silero.py, backchannel.py
+  llm/            base.py, mock.py, hf.py  (cancellable streaming generate)
+  tts/            base.py, mock.py, piper.py  (per-clause, char-span tagged frames)
+  orchestrator/   turn.py (state machine), policy.py (the arms), session.py (duplex loop)
+  state.py        ConversationState — the spoken-prefix contract
+  dialogues.py    Script generator, timing directives, splits
+  grade.py        Exact graders for grounding probes
+  metrics.py      Every metric, derived from EventLog only
+  timeline.py     The live ASCII swimlane renderer
+  experiment.py   Arms × splits × repetitions
+  analysis.py     Frontier, bootstrap CIs, tail latency
+  report.py       Markdown + HTML + JSON
+  cli.py          probe | play | run | sweep | report
+```

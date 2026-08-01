@@ -1,0 +1,18 @@
+numpy>=1.24
+pyyaml>=6.0
+matplotlib>=3.7
+# tests drive the loop through fdx.clock.run_virtual, so no pytest-asyncio
+pytest>=8.0
+# only needed for the real backends (GPU); mock backends and tests need neither
+torch>=2.2
+transformers>=4.40
+huggingface_hub>=0.20
+# real streaming STT — chunked Whisper
+faster-whisper>=1.0
+# real streaming TTS — Piper is ONNX/CPU and streams by sentence chunk
+piper-tts>=1.2
+onnxruntime>=1.17
+# audio file I/O for fixtures and for dumping session audio to disk
+soundfile>=0.12
+# voice activity detection; energy VAD is the dependency-free fallback
+silero-vad>=5.1
