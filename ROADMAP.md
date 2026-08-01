@@ -214,16 +214,17 @@ voice agent is judged by its worst turns.
       Whisper `base.en`, Qwen2.5-1.5B and Piper on `nedc_012`. **Done.** The
       target survives with room to spare — and the result moved the project's
       centre of gravity. See "What Phase 0f measured" below.
-- [ ] **Phase 1 — Mock components + `half-duplex`.** Deterministic STT/LLM/TTS on
-      calibrated latency profiles, the turn state machine, and the floor arm running
-      end to end. First real time-to-first-audio number.
-- [ ] **Phase 2 — Full duplex.** Concurrent listen-while-speaking, VAD, cancellation
-      that propagates LLM → TTS → sink, and the spoken-prefix contract with the
-      sink's flush point plumbed back to a character offset.
-- [ ] **Phase 3 — Live timeline (`fdx play`).** Per-turn ASCII swimlanes rendered as
-      the session runs: user speech, ASR partials/finals, LLM tokens, TTS frames,
-      sink output, cancellation marks, and the latency breakdown under each turn.
-      This is the deliverable that makes interruption behaviour legible.
+- [x] **Phase 1 — Mock components + `half-duplex`.** Deterministic STT/LLM/TTS on
+      the Phase 0f profiles, the scripted interlocutor, the turn state machine and
+      the floor arm end to end. **Done.**
+- [x] **Phase 2 — Full duplex.** Concurrent listen-while-speaking, energy VAD,
+      cancellation propagating LLM → TTS → sink, and the spoken-prefix contract
+      with the sink's flush point plumbed back to a character offset. **Done** —
+      the naive-state ablation reproduces the target failure exactly.
+- [x] **Phase 3 — Live timeline (`fdx play`).** Per-turn swimlanes for user speech,
+      ASR partials/finals, LLM tokens, TTS frames, sink output and cancellation,
+      with the latency breakdown under each turn. **Done.** `fdx run` compares all
+      arms on one dialogue.
 - [ ] **Phase 4 — Real backends.** faster-whisper, Qwen2.5 with a cancellable
       streaming generate, and Piper, each behind the Phase 1 interfaces with no
       change to the orchestrator.
@@ -236,6 +237,65 @@ voice agent is judged by its worst turns.
 - [ ] **Phase 8 — Analysis + report.** The latency/grounding frontier, stage
       decomposition, bootstrap CIs, tail latency, and findings derived from the
       numbers. Markdown + self-contained HTML + JSON.
+
+## What Phases 1-3 changed
+
+The duplex loop works, and the ablation reproduces the failure the project was
+built to measure. On `barge_in`, mock backends, virtual clock:
+
+| Arm | 1st audio | Stop | Missed | False | Divergence | Discarded |
+| --- | --- | --- | --- | --- | --- | --- |
+| `half-duplex` | 1460 ms | — | **1** | 0 | 0 | 0 ms |
+| `duplex-conservative` | 1220 ms | 300 ms | 0 | 0 | 0 | 2440 ms |
+| `duplex-fast` | 630 ms | 120 ms | 0 | 0 | **0** | 2480 ms |
+| `duplex-fast-naive-state` | 630 ms | 120 ms | 0 | 0 | **49 chars** | 2480 ms |
+| `oracle` | 390 ms | 40 ms | 0 | 0 | 0 | 2320 ms |
+
+The last two rows are the point. Identical latency, identical stop time,
+identical audio, identical 25 characters heard — and one of them carries "and
+the second is mushroom risotto" in its history, which the user never received.
+No column a latency benchmark reports distinguishes them.
+
+`half-duplex` fails differently and just as invisibly: it never hears the
+interruption at all, so the user's turn is silently dropped. Its latency looks
+merely mediocre.
+
+On the wall clock the same arm reaches **779 ms** and **500 ms** first audio,
+about 19 ms above the calibrated profile — that gap is the orchestrator's own
+scheduling overhead, and it is the part the virtual clock cannot show.
+
+Four defects surfaced, all found by running rather than by inspection:
+
+1. **Turn numbering ran behind the events that caused the turn.** The counter
+   advanced at `TURN_START`, so `ENDPOINT_DECIDED` and `ASR_FINAL` were filed
+   under the *previous* turn. `metrics` then paired a turn's audio with the next
+   turn's ASR and reported **negative** first-audio latency. The turn now begins
+   at the endpoint decision. A plausible-looking positive number here would have
+   been much worse than the obvious negative one.
+2. **The agent interrupted itself.** The endpoint fires while the VAD is still
+   inside its hangover window, so `is_speech` is still true and carries a
+   speech run hundreds of milliseconds long — belonging to the utterance the
+   agent is *about to answer*. Any arm with a short confirmation window barged in
+   on itself before speaking a word. Barge-in now requires a speech run that
+   *began* after the reply did. This is a property of full duplex, not of the
+   mocks: it will reappear with a real VAD.
+3. **That self-interruption deadlocked the session.** The cancellation landed
+   while `_respond` was still awaiting the ASR, before its `try/finally`, so
+   `agent_reply_end` was never signalled and the scripted interlocutor waited on
+   it forever. The virtual clock turned the deadlock into an infinite loop at
+   full CPU rather than a hang, which is how it was found.
+4. **The microphone stopped with the script.** The last utterance's endpoint
+   threshold could not elapse, so the final turn went unanswered — an artefact of
+   the harness that looked exactly like an arm failing. The interlocutor now
+   publishes silence indefinitely and the session owns termination.
+
+**The VAD hangover is a hard floor under every arm.** Silence is not observable
+until the hangover expires, so an arm configured with a 10 ms endpoint threshold
+still waits 120 ms. This is why `oracle` bypasses the detector entirely rather
+than merely setting the threshold to zero — a ceiling arm that inherits the
+detector's floor is not a ceiling. It also bounds the sweep: below ~120 ms the
+endpoint axis stops moving the headline, and the hangover becomes the thing to
+tune.
 
 ## What Phase 0f measured
 
@@ -341,6 +401,20 @@ regression shows up as a failed assertion rather than a plausible-looking result
   ASR job here is easier than a real microphone's. One error still appeared in
   five utterances ("Set a timer" → "at a timer"), which is a useful reminder
   that endpointing on an unstable partial is a real risk, not a theoretical one.
+- **Grounding probes cannot yet be graded behaviourally.** The mock LLM answers
+  from a canned table, so its reply does not depend on its context and the
+  `grounding` dialogue's probe turn produces the same words under both state
+  policies. The failure is currently measured *structurally* — via
+  `divergence_chars`, i.e. whether unheard text is in the history at all — which
+  is a sound proxy but not the behavioural claim. Grading a back-reference the
+  user never heard requires a context-sensitive model, so `grade.py` lands in
+  Phase 6 against the real backend, and the probe rate is not reported until
+  then.
+- **The energy VAD cannot tell "mhm" from "no, I meant Tuesday".** Both are
+  speech-shaped energy, so `duplex-fast` stops for backchannels — a measured
+  false-barge-in rate of 1/1 on the `backchannel` dialogue. That is a real cost
+  of a 120 ms confirmation window and not a bug, but it means the fast arm's
+  barge-in numbers are optimistic until the Phase 5 classifier exists.
 - **The GPU nodes have no DNS**, and neither `HF_HUB_OFFLINE=1` nor
   `local_files_only=True` actually avoids the network on transformers 4.57 /
   huggingface_hub 0.36 — both still issue a request to `/api/models/<repo>`.

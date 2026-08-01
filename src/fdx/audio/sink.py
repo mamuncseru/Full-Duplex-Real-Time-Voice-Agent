@@ -118,6 +118,10 @@ class PlaybackSink:
         self._last_played: Frame | None = None
         self._drained = asyncio.Event()
         self._drained.set()
+        self.first_frame = asyncio.Event()
+        """Set when audio first becomes audible for the current stream. The
+        interlocutor's "interrupt 900 ms into the reply" cue anchors on this,
+        so it must fire at playback, not at synthesis."""
         self._task: asyncio.Task | None = None
 
         self.stats = SinkStats()
@@ -131,6 +135,7 @@ class PlaybackSink:
         self._started = False
         self._last_played = None
         self._drained.clear()
+        self.first_frame.clear()
 
     def enqueue(self, frame: Frame) -> None:
         if not self._open:
@@ -242,6 +247,7 @@ class PlaybackSink:
     def _play(self, frame: Frame) -> None:
         if not self._started:
             self._started = True
+            self.first_frame.set()
             self.log.emit(
                 Ev.SINK_FIRST_FRAME,
                 source=self.name,
