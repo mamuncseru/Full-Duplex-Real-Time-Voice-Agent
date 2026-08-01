@@ -204,15 +204,17 @@ voice agent is judged by its worst turns.
 
 ## Phases
 
-- [ ] **Phase 0 — Substrate.** Repo, this roadmap, and the measurement layer *before*
+- [x] **Phase 0 — Substrate.** Repo, this roadmap, and the measurement layer *before*
       anything to measure: `Clock` (real + virtual), `EventLog`, the 20 ms frame
-      type, and the real-time audio bus with under-run accounting. *In progress.*
+      type, and the real-time audio bus with under-run accounting. **Done**, 42
+      tests. The sink already implements the spoken-prefix contract end to end,
+      including the hardware-buffer subtlety described below.
 - [ ] **Phase 0f — Falsification probe.** The measurement that can kill the target:
       isolated time-to-first-output for real Whisper `base.en`, Qwen2.5-1.5B, and
       Piper on `nedc_012`. If the serial sum of the three floors exceeds ~1 s, then
       sub-second is unreachable with these components and the model choices change
       *before* any pipeline is built around them. Also produces the calibration
-      constants for the mock backends.
+      constants for the mock backends. *Harness written; running.*
 - [ ] **Phase 1 — Mock components + `half-duplex`.** Deterministic STT/LLM/TTS on
       calibrated latency profiles, the turn state machine, and the floor arm running
       end to end. First real time-to-first-audio number.
@@ -235,6 +237,30 @@ voice agent is judged by its worst turns.
 - [ ] **Phase 8 — Analysis + report.** The latency/grounding frontier, stage
       decomposition, bootstrap CIs, tail latency, and findings derived from the
       numbers. Markdown + self-contained HTML + JSON.
+
+## What Phase 0 changed
+
+Two things surfaced while building the substrate that would each have produced a
+wrong number, and neither was visible from the design.
+
+1. **The hardware buffer belongs in the spoken prefix.** The obvious
+   implementation of `flush()` truncates the transcript at the last frame that
+   has already played. That is wrong in both directions at once: frames sitting
+   in the DAC cannot be recalled, so they *are* heard (the prefix is too short),
+   and they keep playing after the flush (stop latency is longer than reported).
+   `PlaybackSink` models the buffer explicitly and `FlushPoint.spoken_char_end`
+   looks ahead to the last *committed* frame, not the last played one. With a
+   3-frame buffer that is a 60 ms, ~3-word difference in what the agent believes
+   it said — in exactly the situation the experiment is about.
+2. **A missed tick must abandon its deadline, not fire late.** The first
+   `Deadlines` implementation re-anchored to `now - period`, which left the next
+   deadline already in the past and reported every subsequent frame as late. A
+   single 100 ms stall would have poisoned the rest of the session's real-time
+   statistics. Ticks now re-anchor to the first grid instant strictly after
+   `now`, and the abandoned ones are counted as skips.
+
+Both are pinned by tests that assert the *numbers*, not just the behaviour, so a
+regression shows up as a failed assertion rather than a plausible-looking result.
 
 ## Known limitations
 
