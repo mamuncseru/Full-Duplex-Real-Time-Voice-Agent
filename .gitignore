@@ -10,6 +10,8 @@ runs/*/
 .cache/
 *.log
 bench/*.log
+bench/floors-*.json
+!bench/floors.json
 *.wav
 !tests/fixtures/*.wav
 models/

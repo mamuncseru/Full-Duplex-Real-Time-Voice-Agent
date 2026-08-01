@@ -36,7 +36,8 @@ the frontier rather than a single number.
 | Interlocutor | **Scripted simulated user** on a real-time audio bus, not a live microphone | This host has no PCM device (`/dev/snd` is empty) — but that is the lesser reason. See "Why not a live microphone" |
 | Clock | `RealClock` for every reported number; `VirtualClock` for tests, and it may never produce a reported number | A virtual clock measures algorithmic latency. Only a real one measures deliverable latency |
 | Accounting | One `EventLog`, monotonic ns, single writer per event type | No component may report its own latency. Same reasoning as the sibling projects' `CallLedger` |
-| Backends | Mock-first (deterministic, calibrated latency profiles) with real backends behind the identical interface | Tests and CI must run with no GPU, no network, and no audio device. Calibration comes from Phase 0f |
+| Backends | Mock-first (deterministic, calibrated latency profiles) with real backends behind the identical interface | Tests and CI must run with no GPU, no network, and no audio device. Calibration is now fixed to the Phase 0f measurements: STT final 23 ms, LLM first token 66 ms / 21 ms per token, TTS first chunk 122 ms |
+| Sweep axis | The **endpoint threshold**, not model size | Phase 0f: the endpoint wait is 54% of the latency budget and the three models together are 46%. Swapping models cannot move the headline; the policy can |
 | Real STT | `faster-whisper` `base.en`, chunked streaming w/ partial hypotheses | Small enough to hold a real-time factor well under 1 on one A40, and it emits stable partials |
 | Real LLM | `Qwen2.5-1.5B-Instruct`, already in the local HF cache | Time-to-first-token dominates here, not quality. 0.5B and 7B are the ablation rungs |
 | Real TTS | Piper (ONNX, CPU), synthesised per clause | Streams from the first clause, runs on CPU so it does not contend with STT/LLM for the GPU |
@@ -209,12 +210,10 @@ voice agent is judged by its worst turns.
       type, and the real-time audio bus with under-run accounting. **Done**, 42
       tests. The sink already implements the spoken-prefix contract end to end,
       including the hardware-buffer subtlety described below.
-- [ ] **Phase 0f — Falsification probe.** The measurement that can kill the target:
-      isolated time-to-first-output for real Whisper `base.en`, Qwen2.5-1.5B, and
-      Piper on `nedc_012`. If the serial sum of the three floors exceeds ~1 s, then
-      sub-second is unreachable with these components and the model choices change
-      *before* any pipeline is built around them. Also produces the calibration
-      constants for the mock backends. *Harness written; running.*
+- [x] **Phase 0f — Falsification probe.** Isolated time-to-first-output for real
+      Whisper `base.en`, Qwen2.5-1.5B and Piper on `nedc_012`. **Done.** The
+      target survives with room to spare — and the result moved the project's
+      centre of gravity. See "What Phase 0f measured" below.
 - [ ] **Phase 1 — Mock components + `half-duplex`.** Deterministic STT/LLM/TTS on
       calibrated latency profiles, the turn state machine, and the floor arm running
       end to end. First real time-to-first-audio number.
@@ -237,6 +236,60 @@ voice agent is judged by its worst turns.
 - [ ] **Phase 8 — Analysis + report.** The latency/grounding frontier, stage
       decomposition, bootstrap CIs, tail latency, and findings derived from the
       numbers. Markdown + self-contained HTML + JSON.
+
+## What Phase 0f measured
+
+One A40 on `nedc_012`, five spoken utterances, warm unless stated. Piper
+synthesises the user's speech and Whisper transcribes it, so the ASR never sees
+the reference text.
+
+| Stage | Cold | Warm median | Warm p95 |
+| --- | --- | --- | --- |
+| TTS time to first chunk (Piper, CPU) | 740 ms | **122 ms** | 125 ms |
+| STT final decode (Whisper `base.en`, A40) | 138 ms | **23 ms** | 26 ms |
+| LLM time to first token (Qwen2.5-1.5B, A40) | 433 ms | **66 ms** | 66 ms |
+
+Serial floor at a 250 ms endpoint threshold: **460 ms median, 466 ms p95,
+against a 1000 ms target.** Sub-second is reachable, and it is not close. Three
+consequences, one of which changes the experiment.
+
+**1. The dominant latency term is a policy choice, not a model cost.** The
+250 ms endpoint wait is 54% of the budget — larger than STT, LLM and TTS
+*combined* (210 ms). Making the models faster is nearly pointless; the entire
+lever is how long the endpointer waits before declaring the turn over. That is
+precisely the knob that trades against interruption correctness, so the tension
+this project was built to measure is not hypothetical: it is where all the
+latency lives. The experiment's primary sweep axis is therefore the endpoint
+threshold, not the model size.
+
+The corollary is uncomfortable and has to be stated: at a **700 ms** threshold
+the conservative arm still lands at ~910 ms, i.e. *every* arm hits sub-second on
+this hardware. First-audio latency alone will not separate the arms. The
+separation has to come from barge-in stop latency and the grounding-probe rate,
+which is the argument the project was making anyway — now forced by measurement
+rather than asserted.
+
+**2. Nothing downstream can starve the sink.** Whisper runs at 0.009× real time
+and Piper at 0.049×, and the LLM emits a token every 21 ms (p95 43 ms) against a
+speech rate near 270 ms per token. Generation outruns speech by more than 10×.
+Any under-run seen later is therefore a scheduling or cancellation bug in our
+own code, not a model that could not keep up — which makes `SINK_UNDERRUN` a
+sharp diagnostic instead of an expected background rate.
+
+**3. Streaming partials are effectively free.** Decoding a growing buffer costs
+19 ms at 1 s and 23 ms at 2 s. A hypothesis can be refreshed every frame if
+wanted, so "partials are expensive" is not available as an excuse for a slow
+endpointer, and the `duplex-fast` arm's semantic endpointing has a real-time
+budget to work inside.
+
+**Cold start is the one place the target is missed, by a lot.** Summed cold
+latencies are 1311 ms, so an unwarmed first turn lands near 1.5 s — 3× the warm
+figure. Reporting only warm numbers without saying so would hide a
+user-visible failure on the single most important turn of a session. The session
+loop warms all three components before accepting audio, and Phase 8 reports first
+turn separately from steady state rather than averaging it away.
+
+*(Raw: `bench/floors.json`, log `bench/probe-292908.log`.)*
 
 ## What Phase 0 changed
 
@@ -275,8 +328,25 @@ regression shows up as a failed assertion rather than a plausible-looking result
   hesitation and turn-taking cues are absent from the input, and the endpointer sees
   only energy and text. Full-duplex speech-to-speech models use exactly those cues.
 - **Sub-second is defined here as first *audio*, not first *useful word*.** A reply
-  starting with "Sure!" hits the target trivially. Phase 8 reports time-to-first-
-  content-word alongside, so filler cannot buy the headline.
+  starting with "Sure!" hits the target trivially — and Phase 0f confirmed
+  Qwen does exactly that, opening two of five replies with "Sure". Phase 8
+  reports time-to-first-content-word alongside, so filler cannot buy the headline.
+- **The measured floor is optimistic by construction.** Phase 0f timed each
+  component alone, with the GPU otherwise idle. In the real pipeline Whisper
+  decodes partials *while* the LLM generates *while* Piper synthesises, all
+  contending for the same device. The 460 ms figure is a lower bound that the
+  full system cannot beat, not a prediction of what it will achieve.
+- **Whisper is fed clean synthetic speech.** Piper output has no background
+  noise, no disfluency, no overlapping talker and no channel distortion, so the
+  ASR job here is easier than a real microphone's. One error still appeared in
+  five utterances ("Set a timer" → "at a timer"), which is a useful reminder
+  that endpointing on an unstable partial is a real risk, not a theoretical one.
+- **The GPU nodes have no DNS**, and neither `HF_HUB_OFFLINE=1` nor
+  `local_files_only=True` actually avoids the network on transformers 4.57 /
+  huggingface_hub 0.36 — both still issue a request to `/api/models/<repo>`.
+  Models are pre-fetched from the login node and repo ids are resolved to
+  absolute snapshot paths before loading. Cost: adding a model to the experiment
+  is a two-step operation and cannot be done from inside a batch job.
 
 ## Layout
 

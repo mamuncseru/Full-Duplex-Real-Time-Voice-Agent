@@ -1,0 +1,146 @@
+{
+  "device": "cuda",
+  "python": "3.11.12",
+  "utterances": [
+    "what's the weather in philadelphia tomorrow",
+    "remind me to call the dentist at four thirty",
+    "how long does it take to get to the airport right now",
+    "what was that restaurant you mentioned on friday",
+    "set a timer for twelve minutes please"
+  ],
+  "tts": {
+    "load_s": 0.865,
+    "voice": "en_US-lessac-medium.onnx",
+    "time_to_first_chunk": {
+      "name": "tts_time_to_first_chunk",
+      "unit": "ms",
+      "cold_ms": 739.7,
+      "n": 5,
+      "median_ms": 121.84,
+      "p95_ms": 124.88,
+      "max_ms": 135.94
+    },
+    "real_time_factor": {
+      "median": 0.0489,
+      "note": "synthesis seconds per audio second; must stay well under 1.0"
+    }
+  },
+  "stt": {
+    "load_s": 0.263,
+    "model": "base.en",
+    "device": "cuda",
+    "compute_type": "float16",
+    "final_decode": {
+      "name": "stt_final_decode",
+      "unit": "ms",
+      "cold_ms": 137.96,
+      "n": 5,
+      "median_ms": 22.68,
+      "p95_ms": 25.59,
+      "max_ms": 28.41
+    },
+    "partial_decode": {
+      "1.0s": {
+        "name": "stt_partial_1.0s",
+        "unit": "ms",
+        "cold_ms": null,
+        "n": 5,
+        "median_ms": 19.03,
+        "p95_ms": 19.12,
+        "max_ms": 22.44
+      },
+      "2.0s": {
+        "name": "stt_partial_2.0s",
+        "unit": "ms",
+        "cold_ms": null,
+        "n": 5,
+        "median_ms": 23.17,
+        "p95_ms": 24.19,
+        "max_ms": 28.94
+      }
+    },
+    "real_time_factor_median": 0.0094,
+    "transcripts": [
+      {
+        "reference": "what's the weather in philadelphia tomorrow",
+        "hypothesis": "What's the weather in Philadelphia tomorrow?"
+      },
+      {
+        "reference": "remind me to call the dentist at four thirty",
+        "hypothesis": "Remind me to call the dentist at 4.30."
+      },
+      {
+        "reference": "how long does it take to get to the airport right now",
+        "hypothesis": "How long does it take to get to the airport right now?"
+      },
+      {
+        "reference": "what was that restaurant you mentioned on friday",
+        "hypothesis": "What was that restaurant you mentioned on Friday?"
+      },
+      {
+        "reference": "set a timer for twelve minutes please",
+        "hypothesis": "at a timer for 12 minutes please."
+      }
+    ]
+  },
+  "llm": {
+    "load_s": 2.079,
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "device": "cuda",
+    "time_to_first_token": {
+      "name": "llm_time_to_first_token",
+      "unit": "ms",
+      "cold_ms": 432.52,
+      "n": 5,
+      "median_ms": 65.58,
+      "p95_ms": 65.94,
+      "max_ms": 66.65
+    },
+    "inter_token_interval": {
+      "name": "llm_inter_token_interval",
+      "unit": "ms",
+      "cold_ms": null,
+      "n": 96,
+      "median_ms": 21.41,
+      "p95_ms": 43.04,
+      "max_ms": 127.8
+    },
+    "replies": [
+      {
+        "prompt": "what's the weather in philadelphia tomorrow",
+        "reply": "I'm sorry, I don't have real-time data access to provide current or future weather forecasts. You can check an online weather service for Philadelphia's forecast."
+      },
+      {
+        "prompt": "remind me to call the dentist at four thirty",
+        "reply": "Sure, I'll remind you to call the dentist at 4:30."
+      },
+      {
+        "prompt": "how long does it take to get to the airport right now",
+        "reply": "I'm sorry, but I don't have real-time information about current traffic conditions and flight schedules. You might want to check an online travel site or contact your airline directly for the most accurate updates."
+      },
+      {
+        "prompt": "what was that restaurant you mentioned on friday",
+        "reply": "I'm sorry, but I don't have any specific information about a restaurant you mentioned on Friday. Could you please provide more details?"
+      },
+      {
+        "prompt": "set a timer for twelve minutes please",
+        "reply": "Sure! The timer will be set to twelve minutes now."
+      }
+    ]
+  },
+  "verdict": {
+    "budget_ms": {
+      "endpoint_silence": 250.0,
+      "stt_final_decode": 22.68,
+      "llm_first_token": 65.58,
+      "tts_first_chunk": 121.84,
+      "serial_total": 460.1,
+      "serial_total_p95": 466.4
+    },
+    "target_ms": 1000.0,
+    "headroom_ms": 539.9,
+    "sub_second_reachable": true,
+    "sub_second_reachable_p95": true,
+    "note": "Optimistic: assumes no queueing, no contention between the three models, and no scheduler delay. The measured pipeline can only be slower than this."
+  }
+}

@@ -38,13 +38,16 @@ fi
 export PYTHONPATH="$REPO/src"
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=8
-# The GPU nodes have no DNS -- resolving huggingface.co fails there, even though
-# it works from the login node. Every model must be pre-fetched from the login
-# node first; offline mode turns a silent 60s retry storm into an instant error.
+# The GPU nodes have no DNS -- huggingface.co resolves from the login node and
+# not from here. Every model must be pre-fetched first:
 #   .venv/bin/python -c "from faster_whisper import WhisperModel; \
 #       WhisperModel('base.en', device='cpu', download_root='models/whisper')"
-export HF_HUB_OFFLINE=1
-export TRANSFORMERS_OFFLINE=1
+#
+# HF_HUB_OFFLINE is deliberately NOT set. On transformers 4.57 / hub 0.36 it
+# makes from_pretrained raise OfflineModeIsEnabled against a fully populated
+# cache, because it consults model_info() before looking locally. The probe
+# instead resolves each repo id to an absolute snapshot path
+# (probe_floors.local_snapshot), which is the only route that stays offline.
 
 echo "node=$(hostname)  job=${SLURM_JOB_ID:-none}  $(date)"
 "$PY" -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available(),

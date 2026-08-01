@@ -97,6 +97,28 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def local_snapshot(repo_id: str) -> str:
+    """Resolve a repo id to a cached directory without touching the network.
+
+    The GPU nodes have no DNS, and neither obvious way of saying "use the cache"
+    actually works on transformers 4.57 / huggingface_hub 0.36:
+
+    * ``HF_HUB_OFFLINE=1`` makes ``from_pretrained`` raise
+      ``OfflineModeIsEnabled`` against a fully populated cache -- it routes
+      through ``model_info()`` before it ever looks locally.
+    * ``local_files_only=True`` *still* issues a request to
+      ``/api/models/<repo>``, verified by pointing ``HF_ENDPOINT`` at an
+      unresolvable host and watching it fail.
+
+    Passing an absolute directory is the one path that never contacts the hub,
+    so the repo id is resolved here first. If this raises, the model has not
+    been pre-fetched from the login node.
+    """
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(repo_id, local_files_only=True)
+
+
 # -- TTS ----------------------------------------------------------------------
 
 
@@ -261,18 +283,14 @@ def probe_llm(model_id: str, device: str, prompts: list[str]) -> dict:
     from threading import Thread
     from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
 
+    path = local_snapshot(model_id)
     log(f"[llm] loading {model_id} on {device}")
     t0 = time.perf_counter()
-    # local_files_only is load-bearing, not belt-and-braces: with transformers
-    # 4.57 / huggingface_hub 0.36, HF_HUB_OFFLINE alone still routes through
-    # model_info() and raises OfflineModeIsEnabled even when the snapshot is
-    # fully cached. The GPU nodes have no DNS, so this is the only way in.
-    tok = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
+    tok = AutoTokenizer.from_pretrained(path)
     model = AutoModelForCausalLM.from_pretrained(
-        model_id,
+        path,
         torch_dtype=torch.float16 if device == "cuda" else torch.float32,
         device_map=device,
-        local_files_only=True,
     )
     model.eval()
     load_s = time.perf_counter() - t0
