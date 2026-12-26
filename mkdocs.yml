@@ -1,0 +1,97 @@
+site_name: Full-Duplex Real-Time Voice Agent
+site_description: >-
+  An instrumented full-duplex voice agent measuring the frontier between
+  sub-second time-to-first-audio, barge-in stop latency, and conversation
+  grounding under interruption.
+site_url: https://mamuncseru.github.io/Full-Duplex-Real-Time-Voice-Agent/
+repo_url: https://github.com/mamuncseru/Full-Duplex-Real-Time-Voice-Agent
+repo_name: mamuncseru/Full-Duplex-Real-Time-Voice-Agent
+edit_uri: ""
+copyright: Research project · work in progress
+
+theme:
+  name: material
+  custom_dir: overrides
+  palette:
+    - scheme: default
+      primary: cyan
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: cyan
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+
+plugins:
+  - search
+
+extra_css:
+  - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/mamuncseru/Full-Duplex-Real-Time-Voice-Agent
+  generator: false
+
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - End-to-End Guide: end-to-end.md
+  - Tutorials:
+      - Overview: tutorials/index.md
+      - "01 · Play a duplex session": tutorials/play-session.md
+      - "02 · The spoken-prefix contract": tutorials/spoken-prefix.md
+      - "03 · Reading the event log": tutorials/event-log.md
+      - "04 · Virtual vs. real clock": tutorials/clocks.md
+  - Concepts: concepts.md
+  - Guides:
+      - Adding a policy arm: guides/new-policy.md
+      - Adding a real backend: guides/real-backends.md
+      - Running the GPU floor probe: guides/cluster.md
+  - Results: results.md
+  - Roadmap: roadmap.md
+  - Source ↗: https://github.com/mamuncseru/Full-Duplex-Real-Time-Voice-Agent
